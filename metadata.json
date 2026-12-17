@@ -1,0 +1,6 @@
+{
+  "name": "PrepMate AI",
+  "description": "AI-powered English communication, mock interviews, group discussions, coding practice, and placement preparation platform.",
+  "requestFramePermissions": ["microphone"],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
