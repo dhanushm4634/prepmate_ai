@@ -31,7 +31,7 @@ function createPostgresPool(): Pool | undefined {
     return new Pool({
       connectionString: databaseUrl,
       max: 10,
-      connectionTimeoutMillis: 5000,
+      connectionTimeoutMillis: 10000,
     });
   }
 
@@ -91,7 +91,10 @@ export function initializeDatabase(): Promise<void> {
         }
         await useMemoryDatabase('PostgreSQL connection or migration failed.');
       }
-    })();
+    })().catch((error) => {
+      initialization = undefined;
+      throw error;
+    });
   }
   return initialization;
 }

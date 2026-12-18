@@ -90,7 +90,14 @@ export function CodingPracticePage() {
       const data = await res.json();
       if (!res.ok) throw new Error(data.error || 'Execution failed');
       setSandboxResult(data.sandbox);
-      if (data.aiReview) setAiReview(data.aiReview);
+      setAiReview(data.aiReview || null);
+      if (data.aiReviewError) {
+        pushToast({
+          type: 'error',
+          title: 'AI review unavailable',
+          message: data.aiReviewError,
+        });
+      }
       if (submit && data.sandbox?.ok) {
         pushToast({
           type:

@@ -73,8 +73,11 @@ export function DashboardPage() {
   useEffect(() => {
     let active = true;
     authFetch('/api/analytics/overview')
-      .then((r) => {
-        if (!r.ok) throw new Error('Failed to load dashboard metrics');
+      .then(async (r) => {
+        if (!r.ok) {
+          const body = (await r.json().catch(() => null)) as { error?: string } | null;
+          throw new Error(body?.error || `Failed to load dashboard metrics (${r.status})`);
+        }
         return r.json();
       })
       .then((d) => {

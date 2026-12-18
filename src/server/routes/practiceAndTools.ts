@@ -1,6 +1,5 @@
 import { Router } from 'express';
 import multer from 'multer';
-import { createRequire } from 'node:module';
 import { and, desc, eq, sql } from 'drizzle-orm';
 import { db } from '../../db/index.ts';
 import {
@@ -28,9 +27,6 @@ import { analyzeResumeText, reviewCodingSubmission } from '../ai/agents.ts';
 import { formatGeminiError } from '../ai/geminiClient.ts';
 import { runInSandbox } from '../utils/sandboxRunner.ts';
 import { recordPracticeActivity, unlockAchievementIfNew } from '../utils/userSync.ts';
-
-const require = createRequire(import.meta.url);
-const pdfParse = require('pdf-parse') as (buffer: Buffer) => Promise<{ text: string }>;
 
 const upload = multer({
   storage: multer.memoryStorage(),
@@ -407,6 +403,7 @@ router.post('/coding/run', requireAuth, async (req: AuthRequest, res) => {
 
     const userId = req.dbUser!.id;
     let aiReview = null;
+    let aiReviewError: string | null = null;
     try {
       aiReview = await reviewCodingSubmission({
         title: question.title,
@@ -416,8 +413,9 @@ router.post('/coding/run', requireAuth, async (req: AuthRequest, res) => {
         passedCount: sandboxRes.passedCount,
         totalCount: sandboxRes.totalCount,
       });
-    } catch {
-      aiReview = null;
+    } catch (error) {
+      console.error('Coding submission AI review failed:', error);
+      aiReviewError = formatGeminiError(error).message;
     }
 
     const allPassed = sandboxRes.ok && sandboxRes.passedCount === sandboxRes.totalCount;
@@ -447,7 +445,7 @@ router.post('/coding/run', requireAuth, async (req: AuthRequest, res) => {
       });
     }
 
-    res.json({ sandbox: sandboxRes, submission, aiReview });
+    res.json({ sandbox: sandboxRes, submission, aiReview, aiReviewError });
   } catch (error) {
     console.error('Coding run failed:', error);
     res.status(500).json({ error: 'Failed to execute code in sandbox.' });
@@ -503,8 +501,14 @@ router.post('/resume/analyze', requireAuth, upload.single('resume'), async (req:
       fileSize = req.file.size;
 
       if (mimeType === 'application/pdf' || fileName.toLowerCase().endsWith('.pdf')) {
-        const parsed = await pdfParse(req.file.buffer);
-        extractedText = (parsed.text || '').trim();
+        const { PDFParse } = await import('pdf-parse');
+        const parser = new PDFParse({ data: req.file.buffer });
+        try {
+          const parsed = await parser.getText();
+          extractedText = (parsed.text || '').trim();
+        } finally {
+          await parser.destroy();
+        }
       } else {
         extractedText = req.file.buffer.toString('utf8').trim();
       }

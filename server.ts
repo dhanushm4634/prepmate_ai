@@ -6,7 +6,7 @@ import { Modality, type LiveServerMessage } from '@google/genai';
 import { WebSocketServer, type WebSocket } from 'ws';
 import { createServer as createViteServer } from 'vite';
 import { and, desc, eq, ilike, or } from 'drizzle-orm';
-import { db, getDatabaseMode, initializeDatabase } from './src/db/index.ts';
+import { db, initializeDatabase } from './src/db/index.ts';
 import {
   conversationMessages,
   conversationSessions,
@@ -19,7 +19,6 @@ import {
   interviewSessions,
   users,
 } from './src/db/schema.ts';
-import { ensureSeedData } from './src/db/seed.ts';
 import { adminAuth } from './src/lib/firebase-admin.ts';
 import {
   createLiveGdSystemInstruction,
@@ -27,13 +26,9 @@ import {
   createLiveTutorSystemInstruction,
   evaluateInterviewAnswer,
 } from './src/server/ai/agents.ts';
+import { createApiApp } from './src/server/app.ts';
 import { assertGeminiConfigured, formatGeminiError, liveAi } from './src/server/ai/geminiClient.ts';
 import { recordPracticeActivity } from './src/server/utils/userSync.ts';
-import authAndProfileRoutes from './src/server/routes/authAndProfile.ts';
-import englishTutorRoutes from './src/server/routes/englishTutor.ts';
-import mockInterviewRoutes from './src/server/routes/mockInterview.ts';
-import groupDiscussionRoutes from './src/server/routes/groupDiscussion.ts';
-import practiceAndToolsRoutes from './src/server/routes/practiceAndTools.ts';
 
 const PORT = Number(process.env.PORT) || 3000;
 
@@ -73,51 +68,7 @@ function broadcastPresence(roomCode: string) {
 
 async function startServer() {
   await initializeDatabase();
-  const app = express();
-  app.set('trust proxy', true);
-
-  app.use(express.json({ limit: '6mb' }));
-  app.use(express.urlencoded({ extended: true, limit: '6mb' }));
-
-  // Simple in-memory rate limiting for API routes
-  const rateBuckets = new Map<string, { count: number; resetAt: number }>();
-  app.use('/api', (req, res, next) => {
-    const key = req.ip || 'global';
-    const now = Date.now();
-    const bucket = rateBuckets.get(key);
-    if (!bucket || now > bucket.resetAt) {
-      rateBuckets.set(key, { count: 1, resetAt: now + 60_000 });
-    } else {
-      bucket.count++;
-      if (bucket.count > 240) {
-        res.status(429).json({ error: 'Too many requests. Please slow down.' });
-        return;
-      }
-    }
-    next();
-  });
-
-  // Lazy seed middleware on first API call
-  app.use('/api', async (_req, _res, next) => {
-    await ensureSeedData();
-    next();
-  });
-
-  app.get('/api/health', (_req, res) => {
-    res.json({
-      ok: true,
-      database: getDatabaseMode(),
-      geminiConfigured: Boolean(
-        process.env.GEMINI_API_KEY && process.env.GEMINI_API_KEY !== 'MY_GEMINI_API_KEY',
-      ),
-    });
-  });
-
-  app.use('/api/auth', authAndProfileRoutes);
-  app.use('/api/tutor', englishTutorRoutes);
-  app.use('/api/interview', mockInterviewRoutes);
-  app.use('/api/gd', groupDiscussionRoutes);
-  app.use('/api', practiceAndToolsRoutes);
+  const app = createApiApp();
 
   // Vite middleware in development or static build in production
   if (process.env.NODE_ENV !== 'production') {

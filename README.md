@@ -16,12 +16,15 @@ Complete AI-powered English Communication and Placement Preparation Platform bui
 
 ## Environment Variables
 
-- `DATABASE_URL` — Optional for local development. Local runs can use an ephemeral in-memory database; production requires a reachable PostgreSQL URL and applies checked-in Drizzle migrations at startup.
-- `GEMINI_API_KEY` — Required for Gemini-powered voice and AI features.
-- `PORT` — Optional locally (defaults to `3000`); Render sets this automatically.
-- `NODE_ENV=production` — Set in Render so the built frontend is served and the server fails clearly instead of using ephemeral DB storage.
-- `VITE_WS_BASE_URL` — Only needed for Firebase Hosting builds; leave unset on Render so WebSockets use the current host.
-- Firebase client/Admin project configuration is shared through `firebase-applet-config.json`.
+- Node.js 22.x is used by `package.json`, `.nvmrc`, and the Vercel project setting. Vite 8 requires Node 22.12 or newer within that major.
+- `DATABASE_URL` — Required in production; local development can omit it to use an ephemeral in-memory database. PostgreSQL migrations run during API startup.
+- `SQL_HOST`, `SQL_USER`, `SQL_PASSWORD`, `SQL_DB_NAME` — Optional alternative to `DATABASE_URL`; all four are required together. `SQL_ADMIN_USER` and `SQL_ADMIN_PASSWORD` optionally override the migration credentials.
+- `GEMINI_API_KEY` — Required for Gemini-powered AI features. It is server-only and requests go directly to Google Gemini; no AI Gateway endpoint is configured.
+- `PORT`, `NODE_ENV`, `DISABLE_HMR` — Local/runtime settings. Hosting platforms normally provide `PORT` and `NODE_ENV`.
+- `VITE_WS_BASE_URL` — Optional public build-time setting for an external WebSocket backend. The Vercel HTTP function does not include the WebSocket handlers from `server.ts`; deploy those handlers on a WebSocket-capable service and set this to that service's HTTPS origin to use live voice/group chat.
+- Firebase web configuration is loaded from `firebase-applet-config.json` and is public client configuration, not a server secret.
+
+On Vercel, configure `DATABASE_URL` and `GEMINI_API_KEY` as Production (and Preview if required) environment variables. Set the project Node.js version to 22.x in **Settings → General → Node.js Version**. Vite uses its default `/` asset base, while `vercel.json` routes `/api/*` to the Express function and other paths to the SPA entry point.
 
 ## Running Locally
 

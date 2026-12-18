@@ -3,6 +3,7 @@ import { GoogleGenAI } from '@google/genai';
 export const ai = new GoogleGenAI({
   apiKey: process.env.GEMINI_API_KEY,
   httpOptions: {
+    timeout: 45_000,
     headers: {
       'User-Agent': 'aistudio-build',
     },
@@ -13,6 +14,7 @@ export const audioAi = new GoogleGenAI({
   apiKey: process.env.GEMINI_API_KEY,
   apiVersion: 'v1beta',
   httpOptions: {
+    timeout: 45_000,
     headers: {
       'User-Agent': 'aistudio-build',
     },
@@ -49,6 +51,9 @@ export function formatGeminiError(error: unknown): { status: number; message: st
       status: 429,
       message: 'Gemini API rate limit reached. Please wait a moment and try again.',
     };
+  }
+  if (err?.status === 504 || /timed?\s*out|timeout|abort(ed)?/i.test(msg)) {
+    return { status: 504, message: 'Gemini request timed out. Please retry.' };
   }
   return { status: 500, message: msg };
 }

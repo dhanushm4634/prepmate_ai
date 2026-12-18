@@ -3,6 +3,69 @@ import { db } from '../../db/index.ts';
 import { aiPromptConfigs } from '../../db/schema.ts';
 import { ai, audioAi, assertGeminiConfigured } from './geminiClient.ts';
 
+function parseInteractionOutput(outputText: string | undefined, operation: string): Record<string, unknown> {
+  if (!outputText?.trim()) {
+    throw new Error(`Gemini returned an empty response for ${operation}.`);
+  }
+
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(outputText);
+  } catch {
+    throw new Error(`Gemini returned invalid JSON for ${operation}.`);
+  }
+
+  if (!isRecord(parsed)) {
+    throw new Error(`Gemini returned an invalid response shape for ${operation}.`);
+  }
+  return parsed;
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return value !== null && typeof value === 'object' && !Array.isArray(value);
+}
+
+function getString(value: unknown, fallback = ''): string {
+  return typeof value === 'string' ? value : fallback;
+}
+
+function requiredString(data: Record<string, unknown>, key: string, operation: string): string {
+  if (typeof data[key] !== 'string') {
+    throw new Error(`Gemini returned an invalid ${key} field for ${operation}.`);
+  }
+  return data[key];
+}
+
+function requiredNumber(data: Record<string, unknown>, key: string, operation: string): number {
+  if (typeof data[key] !== 'number' || !Number.isFinite(data[key])) {
+    throw new Error(`Gemini returned an invalid ${key} field for ${operation}.`);
+  }
+  return data[key];
+}
+
+function requiredBoolean(data: Record<string, unknown>, key: string, operation: string): boolean {
+  if (typeof data[key] !== 'boolean') {
+    throw new Error(`Gemini returned an invalid ${key} field for ${operation}.`);
+  }
+  return data[key];
+}
+
+function requiredStringArray(data: Record<string, unknown>, key: string, operation: string): string[] {
+  const value = data[key];
+  if (!Array.isArray(value) || !value.every((item): item is string => typeof item === 'string')) {
+    throw new Error(`Gemini returned an invalid ${key} field for ${operation}.`);
+  }
+  return value;
+}
+
+function requiredRecordArray(data: Record<string, unknown>, key: string, operation: string): Record<string, unknown>[] {
+  const value = data[key];
+  if (!Array.isArray(value) || !value.every(isRecord)) {
+    throw new Error(`Gemini returned an invalid ${key} field for ${operation}.`);
+  }
+  return value;
+}
+
 async function getAgentPrompt(agentKey: string, fallback: string): Promise<string> {
   try {
     const rows = await db
@@ -11,7 +74,8 @@ async function getAgentPrompt(agentKey: string, fallback: string): Promise<strin
       .where(eq(aiPromptConfigs.agentKey, agentKey))
       .limit(1);
     return rows[0]?.systemPrompt || fallback;
-  } catch {
+  } catch (error) {
+    console.warn(`Failed to load ${agentKey} prompt from the database; using the built-in prompt.`, error);
     return fallback;
   }
 }
@@ -104,24 +168,25 @@ Respond as the English Tutor and evaluate if the student's message contains a gr
     },
   });
 
-  const parsed = JSON.parse(interaction.output_text || '{}');
+  const parsed = parseInteractionOutput(interaction.output_text, 'English tutor');
+  const hasMistake = requiredBoolean(parsed, 'hasMistake', 'English tutor');
   return {
-    reply: parsed.reply || 'That sounds great! Could you tell me a little more about that?',
-    correction: parsed.hasMistake
+    reply: requiredString(parsed, 'reply', 'English tutor'),
+    correction: hasMistake
       ? {
           hasMistake: true,
-          originalSentence: parsed.originalSentence || params.userMessage,
-          correctedSentence: parsed.correctedSentence || '',
-          mistakeType: parsed.mistakeType || 'Grammar',
-          explanation: parsed.explanation || '',
-          naturalAlternative: parsed.naturalAlternative || '',
+          originalSentence: getString(parsed.originalSentence, params.userMessage),
+          correctedSentence: getString(parsed.correctedSentence),
+          mistakeType: getString(parsed.mistakeType, 'Grammar'),
+          explanation: getString(parsed.explanation),
+          naturalAlternative: getString(parsed.naturalAlternative),
         }
       : null,
-    vocabularyTip: parsed.vocabularyWord
+    vocabularyTip: typeof parsed.vocabularyWord === 'string' && parsed.vocabularyWord
       ? {
           word: parsed.vocabularyWord,
-          meaning: parsed.vocabularyMeaning || '',
-          example: parsed.vocabularyExample || '',
+          meaning: getString(parsed.vocabularyMeaning),
+          example: getString(parsed.vocabularyExample),
         }
       : null,
     interactionId: interaction.id,
@@ -298,14 +363,21 @@ Identify up to 2 genuinely helpful grammar, tense, article, preposition, or phra
     },
   });
 
-  const parsed = JSON.parse(interaction.output_text || '{}');
+  const parsed = parseInteractionOutput(interaction.output_text, 'tutor coaching');
+  const corrections = requiredRecordArray(parsed, 'corrections', 'tutor coaching').map((item) => ({
+    originalSentence: requiredString(item, 'originalSentence', 'tutor coaching'),
+    correctedSentence: requiredString(item, 'correctedSentence', 'tutor coaching'),
+    mistakeType: requiredString(item, 'mistakeType', 'tutor coaching'),
+    explanation: requiredString(item, 'explanation', 'tutor coaching'),
+    naturalAlternative: requiredString(item, 'naturalAlternative', 'tutor coaching'),
+  }));
   return {
-    corrections: Array.isArray(parsed.corrections) ? parsed.corrections.slice(0, 2) : [],
-    vocabularyTip: parsed.vocabularyWord
+    corrections: corrections.slice(0, 2),
+    vocabularyTip: typeof parsed.vocabularyWord === 'string' && parsed.vocabularyWord
       ? {
           word: parsed.vocabularyWord,
-          meaning: parsed.vocabularyMeaning || '',
-          example: parsed.vocabularyExample || '',
+          meaning: getString(parsed.vocabularyMeaning),
+          example: getString(parsed.vocabularyExample),
         }
       : null,
   };
@@ -372,17 +444,19 @@ Score strictly from 0 to 100 based only on the student's recorded responses.`,
     },
   });
 
-  const data = JSON.parse(interaction.output_text || '{}');
+  const data = parseInteractionOutput(interaction.output_text, 'English session report');
+  const fluencyScore = requiredNumber(data, 'fluencyScore', 'English session report');
+  const sentenceScore = requiredNumber(data, 'sentenceScore', 'English session report');
   return {
-    grammarScore: Math.max(0, Math.min(100, Number(data.grammarScore) || 70)),
-    fluencyScore: Math.max(0, Math.min(100, Number(data.fluencyScore) || 70)),
-    vocabularyScore: Math.max(0, Math.min(100, Number(data.vocabularyScore) || 70)),
-    sentenceScore: Math.max(0, Math.min(100, Number(data.sentenceScore) || 70)),
+    grammarScore: Math.max(0, Math.min(100, requiredNumber(data, 'grammarScore', 'English session report'))),
+    fluencyScore: Math.max(0, Math.min(100, fluencyScore)),
+    vocabularyScore: Math.max(0, Math.min(100, requiredNumber(data, 'vocabularyScore', 'English session report'))),
+    sentenceScore: Math.max(0, Math.min(100, sentenceScore)),
     pronunciationScore: params.usedVoice
-      ? Math.max(0, Math.min(100, Math.round(((Number(data.fluencyScore) || 75) + (Number(data.sentenceScore) || 75)) / 2)))
+      ? Math.max(0, Math.min(100, Math.round((fluencyScore + sentenceScore) / 2)))
       : null,
-    areasToImprove: Array.isArray(data.areasToImprove) ? data.areasToImprove : [],
-    summaryFeedback: data.summaryFeedback || 'Good conversation practice!',
+    areasToImprove: requiredStringArray(data, 'areasToImprove', 'English session report'),
+    summaryFeedback: requiredString(data, 'summaryFeedback', 'English session report'),
   };
 }
 
@@ -463,19 +537,19 @@ Evaluate the candidate's answer and provide the interviewer's next conversationa
     },
   });
 
-  const parsed = JSON.parse(interaction.output_text || '{}');
+  const parsed = parseInteractionOutput(interaction.output_text, 'interview answer evaluation');
   return {
-    technicalScore: Math.max(0, Math.min(100, Number(parsed.technicalScore) || 0)),
-    communicationScore: Math.max(0, Math.min(100, Number(parsed.communicationScore) || 0)),
-    grammarScore: Math.max(0, Math.min(100, Number(parsed.grammarScore) || 0)),
-    clarityScore: Math.max(0, Math.min(100, Number(parsed.clarityScore) || 0)),
-    feedback: parsed.feedback || 'Answer recorded.',
-    missingConcepts: Array.isArray(parsed.missingConcepts) ? parsed.missingConcepts : [],
-    mistakes: Array.isArray(parsed.mistakes) ? parsed.mistakes : [],
-    betterAnswer: parsed.betterAnswer || '',
-    shouldAskFollowUp: Boolean(parsed.shouldAskFollowUp),
-    followUpQuestion: parsed.followUpQuestion || '',
-    interviewerTransition: parsed.interviewerTransition || '',
+    technicalScore: Math.max(0, Math.min(100, requiredNumber(parsed, 'technicalScore', 'interview answer evaluation'))),
+    communicationScore: Math.max(0, Math.min(100, requiredNumber(parsed, 'communicationScore', 'interview answer evaluation'))),
+    grammarScore: Math.max(0, Math.min(100, requiredNumber(parsed, 'grammarScore', 'interview answer evaluation'))),
+    clarityScore: Math.max(0, Math.min(100, requiredNumber(parsed, 'clarityScore', 'interview answer evaluation'))),
+    feedback: requiredString(parsed, 'feedback', 'interview answer evaluation'),
+    missingConcepts: requiredStringArray(parsed, 'missingConcepts', 'interview answer evaluation'),
+    mistakes: requiredStringArray(parsed, 'mistakes', 'interview answer evaluation'),
+    betterAnswer: requiredString(parsed, 'betterAnswer', 'interview answer evaluation'),
+    shouldAskFollowUp: requiredBoolean(parsed, 'shouldAskFollowUp', 'interview answer evaluation'),
+    followUpQuestion: getString(parsed.followUpQuestion),
+    interviewerTransition: requiredString(parsed, 'interviewerTransition', 'interview answer evaluation'),
   };
 }
 
@@ -540,15 +614,15 @@ Generate a concise executive summary, 3-5 recommended topics to revise, and a co
     },
   });
 
-  const data = JSON.parse(interaction.output_text || '{}');
+  const data = parseInteractionOutput(interaction.output_text, 'interview summary');
   return {
     overallScore: overall,
     technicalScore: avgTech,
     communicationScore: avgComm,
     grammarScore: avgGram,
-    summary: data.summary || 'Interview completed.',
-    recommendedTopics: Array.isArray(data.recommendedTopics) ? data.recommendedTopics : [],
-    preparationPlan: Array.isArray(data.preparationPlan) ? data.preparationPlan : [],
+    summary: requiredString(data, 'summary', 'interview summary'),
+    recommendedTopics: requiredStringArray(data, 'recommendedTopics', 'interview summary'),
+    preparationPlan: requiredStringArray(data, 'preparationPlan', 'interview summary'),
   };
 }
 
@@ -611,8 +685,12 @@ ${
     },
   });
 
-  const data = JSON.parse(interaction.output_text || '{}');
-  return Array.isArray(data.turns) ? data.turns : [];
+  const data = parseInteractionOutput(interaction.output_text, 'group discussion turns');
+  return requiredRecordArray(data, 'turns', 'group discussion turns').map((turn) => ({
+    senderName: requiredString(turn, 'senderName', 'group discussion turns'),
+    senderRole: requiredString(turn, 'senderRole', 'group discussion turns'),
+    content: requiredString(turn, 'content', 'group discussion turns'),
+  }));
 }
 
 export async function evaluateGdReport(params: {
@@ -678,14 +756,15 @@ Score the student objectively from 0-100 on communication, grammar, clarity, log
     },
   });
 
-  const d = JSON.parse(interaction.output_text || '{}');
+  const operation = 'group discussion report';
+  const d = parseInteractionOutput(interaction.output_text, operation);
   const clamp = (n: unknown) => Math.max(0, Math.min(100, Number(n) || 70));
-  const comm = clamp(d.communicationScore);
-  const gram = clamp(d.grammarScore);
-  const clar = clamp(d.clarityScore);
-  const logic = clamp(d.logicalThinkingScore);
-  const team = clamp(d.teamParticipationScore);
-  const lead = clamp(d.leadershipScore);
+  const comm = clamp(requiredNumber(d, 'communicationScore', operation));
+  const gram = clamp(requiredNumber(d, 'grammarScore', operation));
+  const clar = clamp(requiredNumber(d, 'clarityScore', operation));
+  const logic = clamp(requiredNumber(d, 'logicalThinkingScore', operation));
+  const team = clamp(requiredNumber(d, 'teamParticipationScore', operation));
+  const lead = clamp(requiredNumber(d, 'leadershipScore', operation));
   const overall = Math.round((comm + gram + clar + logic + team + lead) / 6);
 
   return {
@@ -696,9 +775,9 @@ Score the student objectively from 0-100 on communication, grammar, clarity, log
     logicalThinkingScore: logic,
     teamParticipationScore: team,
     leadershipScore: lead,
-    feedback: d.feedback || 'Solid participation in the discussion.',
-    strengths: Array.isArray(d.strengths) ? d.strengths : [],
-    improvements: Array.isArray(d.improvements) ? d.improvements : [],
+    feedback: requiredString(d, 'feedback', operation),
+    strengths: requiredStringArray(d, 'strengths', operation),
+    improvements: requiredStringArray(d, 'improvements', operation),
   };
 }
 
@@ -743,16 +822,17 @@ Perform an explainable resume readiness checklist analysis (do not claim to be a
     },
   });
 
-  const d = JSON.parse(interaction.output_text || '{}');
+  const operation = 'resume analysis';
+  const d = parseInteractionOutput(interaction.output_text, operation);
   return {
-    checklistScore: Math.max(0, Math.min(100, Number(d.checklistScore) || 65)),
-    identifiedSkills: Array.isArray(d.identifiedSkills) ? d.identifiedSkills : [],
-    identifiedProjects: Array.isArray(d.identifiedProjects) ? d.identifiedProjects : [],
-    identifiedExperience: Array.isArray(d.identifiedExperience) ? d.identifiedExperience : [],
-    missingSkills: Array.isArray(d.missingSkills) ? d.missingSkills : [],
-    suggestions: Array.isArray(d.suggestions) ? d.suggestions : [],
-    generatedQuestions: Array.isArray(d.generatedQuestions) ? d.generatedQuestions : [],
-    projectQuestions: Array.isArray(d.projectQuestions) ? d.projectQuestions : [],
+    checklistScore: Math.max(0, Math.min(100, requiredNumber(d, 'checklistScore', operation))),
+    identifiedSkills: requiredStringArray(d, 'identifiedSkills', operation),
+    identifiedProjects: requiredStringArray(d, 'identifiedProjects', operation),
+    identifiedExperience: requiredStringArray(d, 'identifiedExperience', operation),
+    missingSkills: requiredStringArray(d, 'missingSkills', operation),
+    suggestions: requiredStringArray(d, 'suggestions', operation),
+    generatedQuestions: requiredStringArray(d, 'generatedQuestions', operation),
+    projectQuestions: requiredStringArray(d, 'projectQuestions', operation),
   };
 }
 
@@ -794,12 +874,13 @@ Provide a clear explanation of the user's solution, time complexity, space compl
     },
   });
 
-  const d = JSON.parse(interaction.output_text || '{}');
+  const operation = 'coding submission review';
+  const d = parseInteractionOutput(interaction.output_text, operation);
   return {
-    explanation: d.explanation || 'Solution analyzed.',
-    timeComplexity: d.timeComplexity || 'O(n)',
-    spaceComplexity: d.spaceComplexity || 'O(n)',
-    improvements: Array.isArray(d.improvements) ? d.improvements : [],
+    explanation: requiredString(d, 'explanation', operation),
+    timeComplexity: requiredString(d, 'timeComplexity', operation),
+    spaceComplexity: requiredString(d, 'spaceComplexity', operation),
+    improvements: requiredStringArray(d, 'improvements', operation),
   };
 }
 
